@@ -1,5 +1,7 @@
 # Mistral Documentation RAG
 
+[![CI](https://github.com/Farfire/mistral_doc_rag/actions/workflows/ci.yml/badge.svg)](https://github.com/Farfire/mistral_doc_rag/actions/workflows/ci.yml)
+
 A local, full-stack retrieval-augmented generation demo for searching Mistral's documentation. The React client talks to a FastAPI backend, which retrieves relevant documentation and uses Mistral function calling to ground answers in those sources.
 
 ## Stack
