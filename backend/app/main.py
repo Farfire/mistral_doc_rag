@@ -1,12 +1,17 @@
+import json
+import logging
+import os
+from typing import Literal
+
+import httpx
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
 from mistralai import Mistral
-import os
-from dotenv import load_dotenv
-import httpx
+from pydantic import BaseModel, Field
+
 import app.function_calling_tools as tools
-import json
+from app.conversation import build_messages
 
 # Load environment variables
 load_dotenv()
@@ -32,11 +37,18 @@ google_api_key = os.getenv("GOOGLE_API_KEY")
 if not mistral_api_key:
     raise ValueError("MISTRAL_API_KEY environment variable is not set")
 client = Mistral(api_key=mistral_api_key)
+logger = logging.getLogger(__name__)
+
+
+class ChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=8000)
 
 
 class ChatRequest(BaseModel):
-    message: str
-    model: str = "mistral-large-latest"
+    message: str = Field(min_length=1, max_length=8000)
+    model: str = Field(default="mistral-small-latest", min_length=1, max_length=100)
+    history: list[ChatMessage] = Field(default_factory=list, max_length=20)
 
 
 class ChatResponse(BaseModel):
@@ -52,52 +64,40 @@ async def root():
     }
 
 
-# Store conversation history in memory
-conversation_history = []
-
-
 @app.post("/api/chat", response_model=ChatResponse)
 async def chat(request: ChatRequest):
     try:
-        # Add user message to history
-        conversation_history.append({"role": "user", "content": request.message})
+        # Keep conversation history in the caller's request, not shared server state.
+        messages = build_messages(
+            [item.model_dump() for item in request.history], request.message
+        )
 
-        # Get response from Mistral with full conversation history
         chat_response = client.chat.complete(
             model=request.model,
-            messages=conversation_history,
+            messages=messages,
             tools=tools.tools,
             tool_choice="auto",
             parallel_tool_calls=False,
         )
 
-        # Ajoute la réponse assistant AVEC les tool_calls dans l'historique
-        conversation_history.append(
-            {
-                "role": "assistant",
-                "tool_calls": chat_response.choices[0].message.tool_calls,
-                "content": chat_response.choices[0].message.content,  # optionnel
-            }
-        )
-
         tool_calls = chat_response.choices[0].message.tool_calls
         if tool_calls:
-            print(f"Number of tool calls: {len(tool_calls)}")
             tool_call = tool_calls[0]
             function_name = tool_call.function.name
             function_params = json.loads(tool_call.function.arguments)
-            print(
-                "\nfunction_name: ",
-                function_name,
-                "\nfunction_params: ",
-                function_params,
+            function = tools.names_to_functions.get(function_name)
+            if function is None:
+                raise ValueError("The model requested an unsupported tool")
+            function_result = function(**function_params)
+
+            messages.append(
+                {
+                    "role": "assistant",
+                    "tool_calls": tool_calls,
+                    "content": chat_response.choices[0].message.content,
+                }
             )
-
-            function_result = tools.names_to_functions[function_name](**function_params)
-            # print('function_result', function_result)
-            print("-" * 50)
-
-            conversation_history.append(
+            messages.append(
                 {
                     "role": "tool",
                     "name": function_name,
@@ -107,22 +107,16 @@ async def chat(request: ChatRequest):
             )
 
             chat_response = client.chat.complete(
-                model=request.model, messages=conversation_history
+                model=request.model, messages=messages
             )
 
-            conversation_history.pop()
-            conversation_history.pop()
-
-        conversation_history.append(
-            {"role": "assistant", "content": chat_response.choices[0].message.content}
-        )
-
-        return ChatResponse(response=conversation_history[-1]["content"])
-    except Exception as e:
-        print("----")
-        print(e)
-        print("----")
-        raise HTTPException(status_code=500, detail=str(e))
+        return ChatResponse(response=chat_response.choices[0].message.content or "")
+    except Exception as exc:
+        logger.exception("Chat request failed")
+        raise HTTPException(
+            status_code=502,
+            detail="The model request failed. Please retry.",
+        ) from exc
 
 
 @app.get("/api/models")
@@ -130,25 +124,18 @@ async def get_models():
     try:
         models = client.models.list()
         return {"models": [model.id for model in models.data]}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.post("/api/reset")
-async def reset_conversation():
-    try:
-        # Réinitialiser le client Mistral
-        global conversation_history
-        conversation_history = []
-        return {"status": "success", "message": "Conversation réinitialisée"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as exc:
+        logger.exception("Model list request failed")
+        raise HTTPException(
+            status_code=502,
+            detail="Could not load models. Please retry.",
+        ) from exc
 
 
 @app.get("/api/weather")
 async def get_weather(latitude: float, longitude: float):
     try:
-        url = f"https://weather.googleapis.com/v1/currentConditions:lookup"
+        url = "https://weather.googleapis.com/v1/currentConditions:lookup"
 
         params = {
             "key": google_api_key,
@@ -161,8 +148,12 @@ async def get_weather(latitude: float, longitude: float):
             response.raise_for_status()
             return response.json()
 
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as exc:
+        logger.exception("Weather request failed")
+        raise HTTPException(
+            status_code=502,
+            detail="Weather lookup failed. Please retry.",
+        ) from exc
 
 
 if __name__ == "__main__":

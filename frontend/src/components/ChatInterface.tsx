@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import { Heading, Box, VStack, Input, Button, Text, Select, Flex, Spinner, useToast } from "@chakra-ui/react";
+import { Heading, Box, Input, Button, Text, Flex, Spinner, useToast } from "@chakra-ui/react";
 import axios from "axios";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { vscDarkPlus } from "react-syntax-highlighter/dist/esm/styles/prism";
@@ -77,10 +77,13 @@ function renderMessageContent(content: string) {
         );
       }
 
-      function wrapCodeLines(code, maxLen) {
+      function wrapCodeLines(code: string, maxLen: number): string {
         return code
           .split("\n")
-          .map((line) => (line.length > maxLen ? line.match(new RegExp(".{1," + maxLen + "}", "g")).join("\n") : line))
+          .map((line) => {
+            if (line.length <= maxLen) return line;
+            return line.match(new RegExp(".{1," + maxLen + "}", "g"))?.join("\n") ?? line;
+          })
           .join("\n");
       }
 
@@ -210,54 +213,17 @@ const ChatInterface = () => {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
-  const [models, setModels] = useState<string[]>([]);
-  const [selectedModel, setSelectedModel] = useState("mistral-small-latest");
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const toast = useToast();
 
-  useEffect(() => {
-    fetchModels();
-  }, []);
-
-  const handleReload = async () => {
-    try {
-      setIsLoading(true);
-
-      await axios.post("http://localhost:8000/api/reset");
-      setMessages([]); // Reset messages
-      await fetchModels(); // Reload models
-      toast({
-        title: "Rechargement effectué",
-        status: "success",
-        duration: 2000,
-        isClosable: true,
-      });
-    } catch (error: unknown) {
-      toast({
-        title: "Erreur lors du rechargement",
-        description: error instanceof Error ? error.message : "Une erreur est survenue",
-        status: "error",
-        duration: 3000,
-        isClosable: true,
-      });
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const fetchModels = async () => {
-    try {
-      const response = await axios.get("http://localhost:8000/api/models");
-      setModels(response.data.models);
-    } catch (error: unknown) {
-      toast({
-        title: "Erreur lors du chargement des modèles",
-        description: error instanceof Error ? error.message : "Une erreur est survenue",
-        status: "error",
-        duration: 3000,
-        isClosable: true,
-      });
-    }
+  const handleReload = () => {
+    setMessages([]);
+    toast({
+      title: "Conversation effacée",
+      status: "success",
+      duration: 2000,
+      isClosable: true,
+    });
   };
 
   const scrollToBottom = () => {
@@ -280,7 +246,8 @@ const ChatInterface = () => {
     try {
       const response = await axios.post("http://localhost:8000/api/chat", {
         message: input,
-        model: selectedModel,
+        model: "mistral-small-latest",
+        history: messages.slice(-20),
       });
 
       const assistantMessage: Message = {
